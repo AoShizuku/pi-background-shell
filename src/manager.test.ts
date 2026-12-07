@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { type ManagerOptions, TaskManager } from "./manager.js";
+import type { ShellConfig } from "./process.js";
 import type { BgTask } from "./task.js";
 import { testShell, waitFor } from "./test-shell.js";
 
@@ -26,6 +27,16 @@ function create(overrides: Partial<ManagerOptions> = {}): TaskManager {
 		...overrides,
 	});
 	return manager;
+}
+
+// The runner pi 1.8.0's getShellConfig() gives Git Bash on Windows: it reads the command from PI_BASH_COMMAND and unsets it first.
+const ENV_RUNNER = `: "\${PI_BASH_COMMAND?pi: the command was not passed in PI_BASH_COMMAND}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"`;
+
+function shellWith(transport: "env" | "stdin"): ShellConfig {
+	const { shell } = testShell();
+	return transport === "env"
+		? { shell, args: ["-c", ENV_RUNNER], commandTransport: "env" }
+		: { shell, args: ["-s"], commandTransport: "stdin" };
 }
 
 // Let the shell start its children (and on Windows write its MSYS pid) before killing.
@@ -142,6 +153,33 @@ describe("TaskManager lifecycle", () => {
 		expect(task.status).toBe("killed");
 		expect(task.reason).toBe("output exceeded the size limit");
 		expect(readFileSync(task.outputPath, "utf8")).toContain("[output truncated: exceeded 4096 bytes, task killed]");
+	});
+
+	it("passes the command in an environment variable for the env transport", async () => {
+		const m = create({ resolveShell: () => shellWith("env") });
+		const task = m.start({ command: 'echo "hello $((1 + 1))"; echo "${PI_BASH_COMMAND-unset}"', cwd: dir });
+		await waitFor(() => finished.length === 1);
+		expect(task.status).toBe("completed");
+		// The runner unsets the variable, so the command's own processes do not inherit it.
+		expect(readFileSync(task.outputPath, "utf8")).toMatch(/^hello 2\r?\nunset\r?\n$/);
+	});
+
+	it("writes the command to stdin for the stdin transport", async () => {
+		const m = create({ resolveShell: () => shellWith("stdin") });
+		const task = m.start({ command: 'echo "hello $((1 + 1))"', cwd: dir });
+		await waitFor(() => finished.length === 1);
+		expect(task.status).toBe("completed");
+		expect(readFileSync(task.outputPath, "utf8")).toMatch(/^hello 2\r?\n$/);
+	});
+
+	it.runIf(process.platform === "win32")("kills MSYS programs of a task started with the env transport", async () => {
+		const m = create({ resolveShell: () => shellWith("env") });
+		const task = m.start({ command: "sleep 29.456; echo done", cwd: dir });
+		await settle();
+		expect(countWindowsProcesses("29.456")).toBe(1);
+		await m.kill(task.taskId, "user");
+		await new Promise((resolve) => setTimeout(resolve, 1000));
+		expect(countWindowsProcesses("29.456")).toBe(0);
 	});
 
 	it("shutdown kills everything without reporting", async () => {

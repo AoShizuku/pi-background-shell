@@ -249,7 +249,9 @@ You will be notified automatically when it exits. Do not poll or sleep; continue
 执行细节（`src/process.ts`）：
 
 - shell 用 `getShellConfig(pi.getSettings().shellPath)`，和内置 bash 一致（Windows 上是 Git Bash）；
-  旧版 WSL bash 走 stdin 传命令，同样支持
+  命令按它给的 `commandTransport` 传：默认追加在 `args` 后；旧版 WSL bash 走 stdin；
+  pi 1.8.0 起 Windows 上的 Git Bash 走环境变量 `PI_BASH_COMMAND`（命令行超过约 8 KB 会被 Cygwin 运行时截断），
+  `args` 里是读取这个变量的引导脚本，还把命令追加在 `args` 后会直接报错退出。三种都支持
 - stdout/stderr 直接接到输出文件的 fd，**不经 Node 管道**；父进程 spawn 后立刻关掉自己那份 fd
 - 输出文件用 `"w"` 打开，**不能用 `"a"`**（§4.4）
 - POSIX：`detached: true`，子进程自成进程组，kill 时对 `-pid` 发信号

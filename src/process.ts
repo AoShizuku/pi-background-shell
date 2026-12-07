@@ -7,8 +7,16 @@ import { join } from "node:path";
 export interface ShellConfig {
 	shell: string;
 	args: string[];
-	commandTransport?: "argv" | "stdin";
+	/** How the command reaches the shell: appended to `args` (default), written to stdin, or set in `SHELL_COMMAND_ENV_VAR`. */
+	commandTransport?: "argv" | "stdin" | "env";
 }
+
+/**
+ * pi's `SHELL_COMMAND_ENV_VAR`. Since pi 1.8.0, `getShellConfig()` gives Git Bash on Windows the `"env"` transport:
+ * `args` hold a runner that reads the command from this variable and fails when it is missing. Spelled out rather
+ * than imported so the extension still loads on pi versions that do not export it.
+ */
+export const SHELL_COMMAND_ENV_VAR = "PI_BASH_COMMAND";
 
 /** Everything needed to kill one task's process tree. */
 export interface KillTarget {
@@ -36,18 +44,19 @@ const isWindows = process.platform === "win32";
 export function spawnBackground(command: string, cwd: string, shell: ShellConfig, outputPath: string): SpawnedTask {
 	// Not "a": on Windows an append-only handle lacks FILE_WRITE_DATA and MSYS programs (Git Bash) fail to write to it.
 	const fd = openSync(outputPath, "w");
-	const viaStdin = shell.commandTransport === "stdin";
+	const transport = shell.commandTransport ?? "argv";
+	const viaStdin = transport === "stdin";
 	// Git Bash starts MSYS programs (sleep, tail, a forked subshell) through helper processes that
 	// exit at once, so taskkill /T cannot see them. Record the shell's MSYS pid to kill its group.
 	const groupPidFile = isWindows && !viaStdin ? outputPath.replace(/\.output$/, "") + ".pid" : undefined;
 	const script = groupPidFile ? `printf '%s' "$$" > ${shellQuote(toPosixPath(groupPidFile))}\n${command}` : command;
 	try {
-		const child = spawn(shell.shell, viaStdin ? shell.args : [...shell.args, script], {
+		const child = spawn(shell.shell, transport === "argv" ? [...shell.args, script] : shell.args, {
 			cwd,
 			// POSIX: own process group, so the whole tree can be signalled with -pid.
 			// Windows: taskkill /T walks the tree; detached would only add a console.
 			detached: !isWindows,
-			env: process.env,
+			env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: script } : process.env,
 			stdio: [viaStdin ? "pipe" : "ignore", fd, fd],
 			windowsHide: true,
 		});
